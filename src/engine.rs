@@ -13,6 +13,7 @@ const SAVE_EVERY: f64 = 10.0;
 const REWRITE_EVERY: f64 = 60.0;
 const MONITOR_PAUSE: f64 = 60.0;
 const MONITORS_STABLE: f64 = 5.0;
+const TAKE_OVER: f64 = 5.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -127,6 +128,8 @@ pub struct Engine<D: Desktop> {
     shutting_down: bool,
     held: Option<BTreeSet<u64>>,
     active: Option<Active>,
+    /// A rearrange that waits for another instance to stop its restore, and until when.
+    queued: Option<(Target, f64)>,
     result: Option<(Target, String)>,
     undo: Option<Configuration>,
     desktop_ids: HashMap<String, Option<String>>,
@@ -158,6 +161,7 @@ impl<D: Desktop> Engine<D> {
             shutting_down: false,
             held: None,
             active: None,
+            queued: None,
             result: None,
             undo: None,
             desktop_ids: HashMap::new(),
@@ -232,9 +236,20 @@ impl<D: Desktop> Engine<D> {
         self.login_pending = true;
     }
 
+    /// Written to ask whichever instance is restoring to stop.
+    fn stop_request(&self) -> PathBuf {
+        self.runtime.join("cosmic-session-manager.stop")
+    }
+
     fn start(&mut self, target: Target, mode: Mode, now: f64) {
-        if self.active.is_some() {
-            return;
+        if let Some(active) = &mut self.active {
+            if mode != Mode::Rearrange {
+                return;
+            }
+            // Rearranging doesn't wait for apps that are still missing.
+            active.run.stop();
+            active.run.step(&mut self.desktop, now);
+            self.active = None;
         }
         let Ok(snap) = self.desktop.snapshot() else {
             return;
@@ -250,9 +265,16 @@ impl<D: Desktop> Engine<D> {
             return;
         };
         let Some(lock) = lock(self.runtime.join("cosmic-session-manager.run")) else {
-            self.result = Some((target, "Another restore is still running".into()));
+            if mode == Mode::Rearrange && self.queued.is_none() {
+                let r = write_atomic(&self.stop_request(), b"");
+                self.report(r, "stop the other restore");
+                self.queued = Some((target, now + TAKE_OVER));
+            } else {
+                self.result = Some((target, "Another restore is still running".into()));
+            }
             return;
         };
+        let _ = std::fs::remove_file(self.stop_request());
         self.result = None;
         let run = Run::new(windows, mode, &snap, now);
         self.active = Some(Active { target, mode, run, stopped: false, _lock: lock });
@@ -417,7 +439,21 @@ impl<D: Desktop> Engine<D> {
             }
         }
 
+        if let Some((target, until)) = self.queued.clone() {
+            if lock(self.runtime.join("cosmic-session-manager.run")).is_some() || now >= until {
+                self.start(target, Mode::Rearrange, now);
+                self.queued = None;
+            }
+        }
+        let asked_to_stop = self.active.is_some() && self.stop_request().exists();
+        if asked_to_stop {
+            let _ = std::fs::remove_file(self.stop_request());
+        }
         if let Some(active) = &mut self.active {
+            if asked_to_stop {
+                active.stopped = true;
+                active.run.stop();
+            }
             let p = active.run.step(&mut self.desktop, now);
             if p.done {
                 let message = text::finished(active.mode, &p, active.stopped);
@@ -580,6 +616,36 @@ mod tests {
         after.handle(Command::Reopen(Target::Last), 2000.0);
         run(&mut after, 2001, 2002);
         assert_eq!(after.desktop.launched.len(), 2);
+    }
+
+    #[test]
+    fn rearrange_does_not_wait_for_a_missing_app() {
+        let world = World::new();
+        let mut e = world.engine(desk(), "1", LoginRestore::Off);
+        e.handle(Command::SaveNew("w".into()), 1.0);
+        let id = run(&mut e, 1, 1).configs[0].id.clone();
+        // "b" is closed and never comes up; "a" is elsewhere.
+        e.desktop.shut(2);
+        e.desktop.move_to(1, 0, 3);
+        e.handle(Command::Reopen(Target::Config(id.clone())), 2.0);
+        assert!(run(&mut e, 2, 10).running.is_some());
+        e.handle(Command::Rearrange(Target::Config(id.clone())), 11.0);
+        assert!(run(&mut e, 11, 14).running.is_none());
+        assert_eq!(e.desktop.window(1).workspace, 1);
+
+        // The same when the applet on another panel is the one restoring.
+        let mut sim = desk();
+        sim.shut(2);
+        sim.move_to(1, 0, 3);
+        let mut other = world.engine(sim, "1", LoginRestore::Off);
+        e.handle(Command::Reopen(Target::Config(id.clone())), 20.0);
+        run(&mut e, 20, 25);
+        other.handle(Command::Rearrange(Target::Config(id)), 26.0);
+        run(&mut other, 26, 26);
+        assert!(run(&mut e, 27, 27).running.is_none());
+        run(&mut other, 28, 31);
+        assert_eq!(other.desktop.window(1).workspace, 1);
+        assert!(!other.stop_request().exists());
     }
 
     #[test]

@@ -170,7 +170,14 @@ impl App {
                 .push(widget::text::caption(note)),
         );
         if running.is_some_and(|(t, _)| *t == target) {
-            return line.push(button::standard("Stop").on_press(Message::Do(Command::Stop))).into();
+            return line
+                .push(Self::icon_button(
+                    "view-restore-symbolic",
+                    "Rearrange to saved positions",
+                    Some(Message::Do(Command::Rearrange(target.clone()))),
+                ))
+                .push(button::standard("Stop").on_press(Message::Do(Command::Stop)))
+                .into();
         }
         if target != Target::Last {
             if self.state.undo.as_ref() == Some(&row.id) {
@@ -191,7 +198,7 @@ impl App {
             .push(Self::icon_button(
                 "view-restore-symbolic",
                 "Rearrange to saved positions",
-                act(Command::Rearrange(target.clone())),
+                Some(Message::Do(Command::Rearrange(target.clone()))),
             ));
         if target != Target::Last {
             line = line

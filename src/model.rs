@@ -46,6 +46,10 @@ pub struct Snapshot {
     pub monitors: Vec<Monitor>,
     /// Number of workspaces on each monitor.
     pub workspaces: Vec<usize>,
+    /// Which workspaces on each monitor are pinned: COSMIC keeps those when they are empty.
+    pub pinned: Vec<Vec<bool>>,
+    /// Workspaces span all monitors, so one is kept while any monitor uses it.
+    pub linked: bool,
     pub windows: Vec<Open>,
 }
 

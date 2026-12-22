@@ -110,7 +110,13 @@ Once a window is placed, it is not moved again in that run, even if its title ch
 
 Move to the workspace first, then set the states. A window saved as not maximized is
 un-maximized. COSMIC creates workspaces as the last one fills, so windows are placed from
-the lowest workspace up; if a workspace still does not exist, the last one is used.
+the lowest workspace up. COSMIC also removes empty workspaces, which would shift the windows
+after them when a saved app is closed. So workspaces that stay empty before a needed one are
+pinned, and unpinned at the end of the run if a window arrived. If pinning is not available,
+the last workspace is used.
+
+Rearrange never waits for a reopen or login restore that is still waiting for apps: it stops
+that run, also when the applet on another panel started it, and moves what is open.
 After each move the applet checks the result and retries up to five times.
 
 ### Reopening apps

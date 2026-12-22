@@ -5,6 +5,8 @@ pub trait Desktop {
     fn snapshot(&mut self) -> Result<Snapshot, String>;
     fn move_to(&mut self, id: u64, monitor: usize, workspace: usize);
     fn set_states(&mut self, id: u64, states: States);
+    /// Pins a workspace, so COSMIC keeps it while it is empty.
+    fn set_pinned(&mut self, monitor: usize, workspace: usize, pinned: bool);
     fn close(&mut self, id: u64);
     /// The `.desktop` entry an app ID belongs to.
     fn desktop_id(&mut self, app_id: &str) -> Option<String>;
@@ -22,15 +24,19 @@ pub mod sim {
         pub launched: Vec<(String, bool)>,
         pub closed: Vec<u64>,
         pub moves: usize,
+        /// Remove empty workspaces like COSMIC does. The first one counts as active.
+        pub tidy: bool,
+        pub can_pin: bool,
         next: u64,
     }
 
     impl Sim {
         pub fn new(monitors: &[&str], workspaces: usize) -> Self {
-            let mut sim = Sim::default();
+            let mut sim = Sim { can_pin: true, ..Sim::default() };
             for connector in monitors {
                 sim.snap.monitors.push(Monitor { desc: format!("{connector} screen"), connector: connector.to_string() });
                 sim.snap.workspaces.push(workspaces);
+                sim.snap.pinned.push(vec![false; workspaces]);
             }
             sim
         }
@@ -56,6 +62,26 @@ pub mod sim {
             self.snap.windows.iter_mut().find(|w| w.id == id)
         }
 
+        /// Drops empty workspaces, except pinned ones, `active` and the last, which is always empty.
+        pub fn refresh(&mut self, active: usize) {
+            for m in 0..self.snap.monitors.len() {
+                let used = |s: &Snapshot, i: usize| s.pinned[m][i] || s.windows.iter().any(|w| (w.monitor, w.workspace) == (m, i));
+                if used(&self.snap, self.snap.workspaces[m] - 1) {
+                    self.snap.workspaces[m] += 1;
+                    self.snap.pinned[m].push(false);
+                }
+                for i in (0..self.snap.workspaces[m] - 1).rev() {
+                    if i != active && !used(&self.snap, i) {
+                        self.snap.workspaces[m] -= 1;
+                        self.snap.pinned[m].remove(i);
+                        for w in self.snap.windows.iter_mut().filter(|w| w.monitor == m && w.workspace > i) {
+                            w.workspace -= 1;
+                        }
+                    }
+                }
+            }
+        }
+
         pub fn shut(&mut self, id: u64) {
             self.snap.windows.retain(|w| w.id != id);
         }
@@ -63,6 +89,9 @@ pub mod sim {
 
     impl Desktop for Sim {
         fn snapshot(&mut self) -> Result<Snapshot, String> {
+            if self.tidy {
+                self.refresh(0);
+            }
             Ok(self.snap.clone())
         }
         fn move_to(&mut self, id: u64, monitor: usize, workspace: usize) {
@@ -76,7 +105,13 @@ pub mod sim {
                 self.moves += 1;
                 if workspace + 1 == self.snap.workspaces[monitor] {
                     self.snap.workspaces[monitor] += 1;
+                    self.snap.pinned[monitor].push(false);
                 }
+            }
+        }
+        fn set_pinned(&mut self, monitor: usize, workspace: usize, pinned: bool) {
+            if self.can_pin && workspace < self.snap.workspaces[monitor] {
+                self.snap.pinned[monitor][workspace] = pinned;
             }
         }
         fn set_states(&mut self, id: u64, states: States) {

@@ -13,8 +13,10 @@ use cctk::wayland_client::protocol::wl_output::WlOutput;
 use cctk::wayland_client::{Connection, EventQueue, QueueHandle, WEnum};
 use cctk::wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use cctk::wayland_protocols::ext::workspace::v1::client::ext_workspace_handle_v1::ExtWorkspaceHandleV1;
+use cctk::cosmic_protocols::workspace::v2::client::zcosmic_workspace_handle_v2::{State as PinState, WorkspaceCapabilities};
 use cctk::workspace::{WorkspaceHandler, WorkspaceState};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 
@@ -34,6 +36,15 @@ pub struct CosmicDesktop {
     data: Data,
     /// Monitors and workspaces of the latest snapshot, in the same order.
     outputs: Vec<(WlOutput, Vec<ExtWorkspaceHandleV1>)>,
+}
+
+/// Whether COSMIC's setting "workspaces span displays" is on.
+fn workspaces_linked() -> bool {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
+        .and_then(|d| std::fs::read_to_string(d.join("cosmic/com.system76.CosmicComp/v1/workspaces")).ok())
+        .is_some_and(|s| s.contains("Global"))
 }
 
 /// The panel hands applets a connection that may control windows.
@@ -108,7 +119,7 @@ impl CosmicDesktop {
 impl Desktop for CosmicDesktop {
     fn snapshot(&mut self) -> Result<Snapshot, String> {
         self.sync()?;
-        let mut snap = Snapshot::default();
+        let mut snap = Snapshot { linked: workspaces_linked(), ..Snapshot::default() };
         self.outputs.clear();
         for output in self.data.outputs.outputs() {
             let Some(info) = self.data.outputs.info(&output) else {
@@ -136,6 +147,7 @@ impl Desktop for CosmicDesktop {
             let handles: Vec<_> = spaces.iter().map(|w| w.handle.clone()).collect();
             snap.monitors.push(Monitor { desc, connector });
             snap.workspaces.push(handles.len());
+            snap.pinned.push(spaces.iter().map(|w| w.cosmic_state.contains(PinState::Pinned)).collect());
             self.outputs.push((output, handles));
         }
         for t in self.data.toplevels.toplevels() {
@@ -175,6 +187,24 @@ impl Desktop for CosmicDesktop {
             return;
         };
         self.data.manager.manager.move_to_ext_workspace(window, space, output);
+        let _ = self.conn.flush();
+    }
+
+    fn set_pinned(&mut self, monitor: usize, workspace: usize, pinned: bool) {
+        let Some(space) = self.outputs.get(monitor).and_then(|(_, s)| s.get(workspace)) else {
+            return;
+        };
+        let info = self.data.workspaces.workspace_info(space);
+        let Some(handle) = info
+            .filter(|w| w.cosmic_capabilities.contains(WorkspaceCapabilities::Pin))
+            .and_then(|w| w.cosmic_handle.as_ref())
+        else {
+            return;
+        };
+        if pinned { handle.pin() } else { handle.unpin() }
+        if let Ok(manager) = self.data.workspaces.workspace_manager().get() {
+            manager.commit();
+        }
         let _ = self.conn.flush();
     }
 

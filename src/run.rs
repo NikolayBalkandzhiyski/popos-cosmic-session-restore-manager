@@ -65,6 +65,8 @@ pub struct Run {
     existing: BTreeSet<u64>,
     launches: BTreeMap<String, Launch>,
     stopped: bool,
+    /// Workspaces (monitor, index) this run pinned.
+    pins: BTreeSet<(usize, usize)>,
 }
 
 impl Run {
@@ -105,7 +107,7 @@ impl Run {
             .into_iter()
             .map(|win| Target { win, window: None, status: Status::Pending, tries: 0, waited: 0 })
             .collect();
-        Self { mode, started: now, targets, seen, existing, launches: BTreeMap::new(), stopped: false }
+        Self { mode, started: now, targets, seen, existing, launches: BTreeMap::new(), stopped: false, pins: BTreeSet::new() }
     }
 
     pub fn stop(&mut self) {
@@ -129,6 +131,7 @@ impl Run {
     pub fn step(&mut self, desktop: &mut dyn Desktop, now: f64) -> Progress {
         let so_far = self.progress(now);
         if so_far.done {
+            self.finish(desktop);
             return so_far;
         }
         let Ok(snap) = desktop.snapshot() else {
@@ -136,11 +139,55 @@ impl Run {
         };
         self.watch(&snap, now);
         self.assign(&snap, now);
+        self.keep_gaps(desktop, &snap);
         self.place(desktop, &snap);
         if self.mode == Mode::Reopen || (self.mode == Mode::Login && now - self.started >= LOGIN_QUIET) {
             self.launch(desktop, &snap, now);
         }
-        self.progress(now)
+        let p = self.progress(now);
+        if p.done {
+            self.finish(desktop);
+        }
+        p
+    }
+
+    /// Once the run is over: unpins what is in use by now and needs no pin.
+    fn finish(&mut self, desktop: &mut dyn Desktop) {
+        let Ok(snap) = desktop.snapshot() else {
+            return;
+        };
+        for (monitor, workspace) in std::mem::take(&mut self.pins) {
+            if snap.windows.iter().any(|w| (w.monitor, w.workspace) == (monitor, workspace)) {
+                desktop.set_pinned(monitor, workspace, false);
+            }
+        }
+    }
+
+    /// COSMIC removes empty workspaces, which would shift the windows after them.
+    /// Pins those that stay empty before a workspace that is needed.
+    fn keep_gaps(&mut self, desktop: &mut dyn Desktop, snap: &Snapshot) {
+        let homes: BTreeMap<u64, (usize, usize)> = self
+            .targets
+            .iter()
+            .filter(|t| t.status != Status::Failed)
+            .filter_map(|t| Some((t.window?, (resolve_monitor(&t.win.monitor, &snap.monitors)?, t.win.workspace))))
+            .collect();
+        // Where windows will be once all moves are done.
+        let mut used: BTreeSet<(usize, usize)> = homes.values().copied().collect();
+        used.extend(snap.windows.iter().filter(|w| !homes.contains_key(&w.id)).map(|w| (w.monitor, w.workspace)));
+        for (monitor, &count) in snap.workspaces.iter().enumerate() {
+            let last = homes.values().filter(|h| h.0 == monitor).map(|h| h.1).max().unwrap_or(0);
+            for i in 0..last.min(count) {
+                let kept = |m: usize| {
+                    used.contains(&(m, i)) || snap.pinned.get(m).and_then(|p| p.get(i)).copied().unwrap_or(false)
+                };
+                let kept = if snap.linked { (0..snap.monitors.len()).any(kept) } else { kept(monitor) };
+                if !kept {
+                    desktop.set_pinned(monitor, i, true);
+                    self.pins.insert((monitor, i));
+                }
+            }
+        }
     }
 
     fn watch(&mut self, snap: &Snapshot, now: f64) {
@@ -230,7 +277,8 @@ impl Run {
                 if lower {
                     continue;
                 }
-                if t.waited < 2 {
+                // Pinning the last one adds another, one per step.
+                if t.waited < 3 + workspace as u32 {
                     self.targets[i].waited += 1;
                     continue;
                 }
@@ -408,6 +456,61 @@ mod tests {
         assert!(p.done && p.failed.is_empty());
         let got: Vec<usize> = ids.iter().map(|&i| sim.window(i).workspace).collect();
         assert_eq!(got, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn closed_apps_do_not_shift_the_others() {
+        let mut sim = Sim::new(&["eDP-1"], 2);
+        sim.tidy = true;
+        let b = sim.open("b", "two", 0, 0);
+        let d = sim.open("d", "four", 0, 0);
+        let wins = [("a", 0), ("b", 1), ("c", 2), ("d", 3)].map(|(a, w)| saved(&sim, a, a, 0, w)).to_vec();
+        let mut run = start(&mut sim, wins, Mode::Rearrange);
+        let p = advance(&mut run, &mut sim, 1, 15);
+        assert!(p.done && p.failed.is_empty());
+        assert_eq!((sim.window(b).workspace, sim.window(d).workspace), (1, 3));
+        // Still right after switching to another workspace.
+        sim.refresh(1);
+        assert_eq!((sim.window(b).workspace, sim.window(d).workspace), (1, 3));
+    }
+
+    #[test]
+    fn pins_are_removed_once_apps_are_there() {
+        let mut sim = Sim::new(&["eDP-1"], 2);
+        sim.tidy = true;
+        let b = sim.open("b", "b", 0, 0);
+        let wins = vec![saved(&sim, "a", "a", 0, 1), saved(&sim, "b", "b", 0, 2)];
+        let mut run = start(&mut sim, wins, Mode::Login);
+        advance(&mut run, &mut sim, 1, 10);
+        assert_eq!(sim.window(b).workspace, 2);
+        assert!(sim.snap.pinned[0][1]);
+        let a = sim.open("a", "a", 0, 0);
+        let p = advance(&mut run, &mut sim, 11, 25);
+        assert!(p.done);
+        assert_eq!((sim.window(a).workspace, sim.window(b).workspace), (1, 2));
+        assert_eq!(sim.snap.pinned[0], vec![true, false, false, false]);
+    }
+
+    #[test]
+    fn linked_workspaces_need_no_pin_when_another_monitor_uses_them() {
+        let mut sim = Sim::new(&["eDP-1", "DP-1"], 4);
+        sim.snap.linked = true;
+        sim.open("x", "x", 1, 0);
+        sim.open("b", "b", 0, 0);
+        let wins = vec![saved(&sim, "b", "b", 0, 1)];
+        let mut run = start(&mut sim, wins, Mode::Rearrange);
+        advance(&mut run, &mut sim, 1, 5);
+        assert!(!sim.snap.pinned.iter().flatten().any(|p| *p));
+    }
+
+    #[test]
+    fn without_pins_the_last_workspace_is_used() {
+        let mut sim = Sim::new(&["eDP-1"], 2);
+        (sim.tidy, sim.can_pin) = (true, false);
+        sim.open("d", "d", 0, 0);
+        let wins = vec![saved(&sim, "d", "d", 0, 3)];
+        let mut run = start(&mut sim, wins, Mode::Rearrange);
+        assert!(advance(&mut run, &mut sim, 1, 40).done);
     }
 
     #[test]

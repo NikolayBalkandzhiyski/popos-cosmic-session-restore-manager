@@ -66,3 +66,33 @@ fn live_rearrange_and_reopen() {
     };
     println!("your windows unchanged: {}", others(&before) == others(&after));
 }
+
+/// Needs windows `smtest.b` and `smtest.c`; the app saved on workspace 1 is not open.
+#[test]
+#[ignore]
+fn live_missing_app() {
+    let mut desktop = CosmicDesktop::connect().unwrap();
+    let before = desktop.snapshot().unwrap();
+    let store: Store = temp_store();
+    let runtime = store.state_dir.join("run");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let win = |app: &str, workspace: usize| SavedWin {
+        app: app.into(),
+        title: app.into(),
+        monitor: before.monitors[0].clone(),
+        workspace,
+        states: States::default(),
+        desktop_id: None,
+    };
+    let windows = vec![win("smtest.a", 0), win("smtest.b", 1), win("smtest.c", 3)];
+    store.save(&Configuration { version: 1, id: "t".into(), name: "t".into(), saved_at: 0, windows }).unwrap();
+    let mut engine = Engine::new(desktop, store, runtime, "live".into(), Box::new(Off));
+    engine.handle(Command::Rearrange(Target::Config("t".into())), crate::platform::now());
+    for i in 0..14 {
+        let state = engine.tick(crate::platform::now());
+        let snap = engine.desktop.snapshot().unwrap();
+        let at: Vec<_> = snap.windows.iter().map(|w| (w.app.as_str(), w.workspace + 1)).collect();
+        println!("{i}s {:?} of {:?} pinned={:?} running={} {:?}", at, snap.workspaces, snap.pinned, state.running.is_some(), state.result.map(|r| r.1));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}

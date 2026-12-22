@@ -26,6 +26,9 @@ open windows after asking.
 
 ## Limits
 
+- COSMIC removes empty workspaces. If a saved app is closed and its workspace is empty, the
+  applet pins that workspace so the windows after it keep their places. Unpin it in the
+  workspace overview if you don't want it.
 - It restores the monitor, workspace, and maximized, minimized, full screen and sticky
   states. It **cannot restore exact position and size** or tiling: COSMIC gives apps no way
   to set them.
