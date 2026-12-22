@@ -216,4 +216,4 @@ every menu shows the same list.
 ## Left to the builder
 
 Module layout, crates, exact spacing and icons, wording of messages, and translations
-(English only at first, with texts kept in a Fluent file).
+(English only at first).

@@ -1,0 +1,24 @@
+[package]
+name = "cosmic-ext-applet-session-manager"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Save, reopen and rearrange named window layouts on the COSMIC desktop"
+repository = "https://github.com/NikolayBalkandzhiyski/popos-cosmic-session-restore-manager"
+rust-version = "1.93"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shlex = "1"
+freedesktop-desktop-entry = "0.8"
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+rev = "19129b617c6ba18f88aaab2e7d0ab883d2d9e01f"
+default-features = false
+features = ["applet", "applet-token", "dbus-config", "tokio", "wayland", "winit", "multi-window"]
+
+[profile.release]
+lto = "thin"
+strip = true

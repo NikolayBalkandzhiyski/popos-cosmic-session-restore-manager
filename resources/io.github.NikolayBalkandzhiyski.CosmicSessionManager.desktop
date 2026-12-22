@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Session Manager
+Comment=Save, reopen and rearrange your windows
+Exec=@BIN@
+Icon=io.github.NikolayBalkandzhiyski.CosmicSessionManager-symbolic
+Terminal=false
+NoDisplay=true
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Session;Windows;Workspace;
+X-CosmicApplet=true
+X-HostWaylandDisplay=true
