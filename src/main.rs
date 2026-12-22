@@ -1,3 +1,4 @@
+mod chrome;
 mod applet;
 mod apps;
 mod desktop;

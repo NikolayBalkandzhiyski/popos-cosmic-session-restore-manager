@@ -15,7 +15,7 @@ For each saved session:
 | Button | What happens |
 |---|---|
 | Save current state | Replaces it with the windows open now (with Undo) |
-| Reopen saved apps | Starts the saved apps that are not running and places their windows |
+| Reopen saved apps | Starts the saved apps that are not running and places their windows. Also opens missing Chrome windows |
 | Rearrange | Moves windows that are already open to their saved places |
 | Rename | Changes its name |
 | Delete | Asks first, then moves it to the Trash |
@@ -34,6 +34,10 @@ open windows after asking.
   to set them.
 - Apps are reopened, but their tabs, documents and chats come back only if the app itself
   restores them.
+- Google Chrome: missing windows are opened again, with their tabs, from Chrome's own list of
+  recently closed windows, also while other Chrome windows are open. The applet only reads
+  that list. A window that is no longer in it, or whose title doesn't fit, is left out. Tabs
+  start with the one that was in front, and pinned tabs and tab groups are not kept.
 - Several windows of one app are told apart by title, so a changed title can swap them.
 - Terminal windows open fresh.
 - If logging out takes more than two minutes, apps that closed first may be missing from

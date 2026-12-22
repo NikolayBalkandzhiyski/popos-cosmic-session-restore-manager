@@ -246,6 +246,18 @@ impl Desktop for CosmicDesktop {
     fn launch(&mut self, desktop_id: &str, new_window: bool) -> Result<(), String> {
         crate::apps::launch(desktop_id, new_window)
     }
+
+    fn reopen_closed(&mut self, desktop_id: &str, title: &str, open: &[&str]) -> bool {
+        let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
+        else {
+            return false;
+        };
+        let closed = crate::chrome::closed_windows(&config.join("google-chrome"));
+        crate::chrome::find(title, open, &closed)
+            .is_some_and(|(urls, profile)| crate::apps::open_pages(desktop_id, &profile, &urls).is_ok())
+    }
 }
 
 impl ProvidesRegistryState for Data {

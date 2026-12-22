@@ -50,13 +50,29 @@ pub fn launch(desktop_id: &str, new_window: bool) -> Result<(), String> {
         .then(|| ["new-window", "new-empty-window"].iter().find_map(|a| entry.action_exec(a)))
         .flatten();
     let exec = action.or_else(|| entry.exec()).ok_or("nothing to run")?;
-    let args = command_line(exec).ok_or("unreadable command")?;
+    start(desktop_id, command_line(exec).ok_or("unreadable command")?)
+}
+
+/// Opens a new Chrome window with these pages.
+pub fn open_pages(desktop_id: &str, profile: &str, urls: &[String]) -> Result<(), String> {
+    let entries = entries();
+    let exec = entries.iter().find(|e| e.id() == desktop_id).and_then(|e| e.exec()).ok_or("nothing to run")?;
+    let mut args = command_line(exec).ok_or("unreadable command")?;
+    args.push(format!("--profile-directory={profile}"));
+    args.push("--new-window".into());
+    args.extend_from_slice(urls);
+    start(desktop_id, args)
+}
+
+fn start(desktop_id: &str, args: Vec<String>) -> Result<(), String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
     // A unit of its own: the app keeps running if the panel restarts, and it gets the
     // session's environment, not the applet's privileged connection.
     let status = Command::new("systemd-run")
         .args(["--user", "--collect", "--quiet", "--property=ExitType=cgroup"])
         .arg(format!("--working-directory={home}"))
+        // Without this the system log would show the command, with the pages it opens.
+        .arg(format!("--description={desktop_id}"))
         .arg("--")
         .args(args)
         .stdin(Stdio::null())

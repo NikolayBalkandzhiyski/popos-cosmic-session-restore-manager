@@ -96,3 +96,42 @@ fn live_missing_app() {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
+
+/// Needs a test Chrome with two windows, one of them with the title "Board" and two tabs.
+#[test]
+#[ignore]
+fn live_closed_chrome_window() {
+    let desktop = CosmicDesktop::connect().unwrap();
+    let store: Store = temp_store();
+    let runtime = store.state_dir.join("run");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let mut engine = Engine::new(desktop, store, runtime, "live".into(), Box::new(Off));
+    let wait = |s: u64| std::thread::sleep(std::time::Duration::from_secs(s));
+    let show = |engine: &mut Engine<CosmicDesktop>, what: &str| {
+        let snap = engine.desktop.snapshot().unwrap();
+        println!("{what}: {:?}", snap.windows.iter().map(|w| (w.title.as_str(), w.workspace + 1)).collect::<Vec<_>>());
+        snap
+    };
+    let snap = show(&mut engine, "start");
+    let board = snap.windows.iter().find(|w| w.title.starts_with("Board")).expect("test window").id;
+    engine.desktop.move_to(board, 0, 1);
+    wait(1);
+    engine.handle(Command::SaveNew("t".into()), crate::platform::now());
+    show(&mut engine, "saved");
+    wait(4);
+    engine.desktop.close(board);
+    wait(4);
+    show(&mut engine, "closed");
+    let id = engine.tick(crate::platform::now()).configs[0].id.clone();
+    engine.handle(Command::Reopen(Target::Config(id)), crate::platform::now());
+    for _ in 0..30 {
+        let state = engine.tick(crate::platform::now());
+        if state.running.is_none() {
+            println!("result: {:?}", state.result.map(|r| r.1));
+            break;
+        }
+        wait(1);
+    }
+    wait(1);
+    show(&mut engine, "reopened");
+}

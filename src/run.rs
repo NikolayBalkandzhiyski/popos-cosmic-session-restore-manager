@@ -1,4 +1,5 @@
 //! One "reopen", "rearrange" or "restore at login", advanced by calling `step`.
+use crate::chrome;
 use crate::desktop::Desktop;
 use crate::matching::{pair, resolve_monitor};
 use crate::model::{Open, SavedWin, Snapshot};
@@ -67,6 +68,14 @@ pub struct Run {
     stopped: bool,
     /// Workspaces (monitor, index) this run pinned.
     pins: BTreeSet<(usize, usize)>,
+    opening: Option<Opening>,
+}
+
+/// A closed Chrome window that was asked for.
+struct Opening {
+    target: usize,
+    at: f64,
+    before: BTreeSet<u64>,
 }
 
 impl Run {
@@ -80,26 +89,24 @@ impl Run {
             .collect();
         match mode {
             // Apps that are running are left as they are.
-            Mode::Reopen => wins.retain(|t| !snap.windows.iter().any(|w| w.app == t.app)),
+            // Of Chrome, the windows that are missing can be opened again.
+            Mode::Reopen => {
+                let here = open_places(&wins, chrome::APP, snap);
+                let mut i = 0;
+                wins.retain(|t| {
+                    i += 1;
+                    if t.app == chrome::APP { !here.contains(&(i - 1)) } else { !snap.windows.iter().any(|w| w.app == t.app) }
+                });
+            }
             // Only as many places as there are open windows.
             Mode::Rearrange => {
                 let apps: BTreeSet<String> = wins.iter().map(|w| w.app.clone()).collect();
-                let mut keep = vec![false; wins.len()];
-                for app in apps {
-                    let mine: Vec<usize> = (0..wins.len()).filter(|&i| wins[i].app == app).collect();
-                    let a: Vec<&str> = mine.iter().map(|&i| wins[i].title.as_str()).collect();
-                    let b: Vec<&str> = snap
-                        .windows
-                        .iter()
-                        .filter(|w| w.app == app)
-                        .map(|w| w.title.as_str())
-                        .collect();
-                    for (i, _) in pair(&a, &b) {
-                        keep[mine[i]] = true;
-                    }
-                }
-                let mut keep = keep.into_iter();
-                wins.retain(|_| keep.next().unwrap_or(false));
+                let keep: BTreeSet<usize> = apps.iter().flat_map(|app| open_places(&wins, app, snap)).collect();
+                let mut i = 0;
+                wins.retain(|_| {
+                    i += 1;
+                    keep.contains(&(i - 1))
+                });
             }
             Mode::Login => {}
         }
@@ -107,7 +114,7 @@ impl Run {
             .into_iter()
             .map(|win| Target { win, window: None, status: Status::Pending, tries: 0, waited: 0 })
             .collect();
-        Self { mode, started: now, targets, seen, existing, launches: BTreeMap::new(), stopped: false, pins: BTreeSet::new() }
+        Self { mode, started: now, targets, seen, existing, launches: BTreeMap::new(), stopped: false, pins: BTreeSet::new(), opening: None }
     }
 
     pub fn stop(&mut self) {
@@ -210,6 +217,13 @@ impl Run {
     }
 
     fn assign(&mut self, snap: &Snapshot, now: f64) {
+        if let Some(o) = &self.opening {
+            let new = snap.windows.iter().find(|w| w.app == chrome::APP && !o.before.contains(&w.id));
+            if let Some(w) = new {
+                self.targets[o.target].window = Some(w.id);
+                self.opening = None;
+            }
+        }
         let apps: BTreeSet<String> = self.targets.iter().map(|t| t.win.app.clone()).collect();
         for app in apps {
             let taken: BTreeSet<u64> = self.targets.iter().filter_map(|t| t.window).collect();
@@ -306,6 +320,39 @@ impl Run {
         }
     }
 
+    /// Opens missing Chrome windows from its list of closed ones, one at a time.
+    fn reopen_closed(&mut self, desktop: &mut dyn Desktop, snap: &Snapshot, now: f64) {
+        if let Some(o) = &self.opening {
+            if now - o.at >= SIBLINGS {
+                self.targets[o.target].status = Status::Failed;
+                self.opening = None;
+            }
+            return;
+        }
+        // Chrome may still be opening windows by itself.
+        let windows: Vec<&Open> = snap.windows.iter().filter(|w| w.app == chrome::APP).collect();
+        let starting = self.launches.get(chrome::APP).is_some_and(|l| now - l.at < SIBLINGS);
+        let unplaced = windows.iter().any(|w| {
+            !(self.mode == Mode::Reopen && self.existing.contains(&w.id))
+                && !self.targets.iter().any(|t| t.window == Some(w.id))
+        });
+        if starting || unplaced {
+            return;
+        }
+        let titles: Vec<&str> = windows.iter().map(|w| w.title.as_str()).collect();
+        for i in 0..self.targets.len() {
+            let t = &mut self.targets[i];
+            if t.win.app != chrome::APP || t.window.is_some() || t.status != Status::Pending {
+                continue;
+            }
+            if t.win.desktop_id.as_ref().is_some_and(|d| desktop.reopen_closed(d, &t.win.title, &titles)) {
+                self.opening = Some(Opening { target: i, at: now, before: windows.iter().map(|w| w.id).collect() });
+                return;
+            }
+            t.status = Status::Failed;
+        }
+    }
+
     fn launch(&mut self, desktop: &mut dyn Desktop, snap: &Snapshot, now: f64) {
         let apps: BTreeSet<String> = self
             .targets
@@ -315,6 +362,10 @@ impl Run {
             .collect();
         for app in apps {
             let open = snap.windows.iter().filter(|w| w.app == app).count();
+            if app == chrome::APP && open > 0 {
+                self.reopen_closed(desktop, snap, now);
+                continue;
+            }
             let wanted = self.targets.iter().filter(|t| t.win.app == app).count();
             if open >= wanted {
                 continue;
@@ -342,6 +393,14 @@ impl Run {
             self.launches.insert(app, Launch { at: now, windows: open, stopped: !ok });
         }
     }
+}
+
+/// Which saved windows of an app the open ones stand for.
+fn open_places(wins: &[SavedWin], app: &str, snap: &Snapshot) -> BTreeSet<usize> {
+    let mine: Vec<usize> = (0..wins.len()).filter(|&i| wins[i].app == app).collect();
+    let a: Vec<&str> = mine.iter().map(|&i| wins[i].title.as_str()).collect();
+    let b: Vec<&str> = snap.windows.iter().filter(|w| w.app == app).map(|w| w.title.as_str()).collect();
+    pair(&a, &b).into_iter().map(|(i, _)| mine[i]).collect()
 }
 
 #[cfg(test)]
@@ -472,6 +531,47 @@ mod tests {
         // Still right after switching to another workspace.
         sim.refresh(1);
         assert_eq!((sim.window(b).workspace, sim.window(d).workspace), (1, 3));
+    }
+
+    #[test]
+    fn missing_chrome_windows_come_from_its_history() {
+        let mut sim = Sim::new(&["eDP-1"], 4);
+        sim.history = vec!["Trello".into(), "Mail".into()];
+        let here = sim.open(chrome::APP, "GitHub", 0, 3);
+        let wins = vec![
+            saved(&sim, chrome::APP, "GitHub", 0, 0),
+            saved(&sim, chrome::APP, "Trello", 0, 1),
+            saved(&sim, chrome::APP, "Mail", 0, 2),
+            saved(&sim, chrome::APP, "Forgotten", 0, 2),
+        ];
+        let mut run = start(&mut sim, wins, Mode::Reopen);
+        advance(&mut run, &mut sim, 1, 3);
+        assert_eq!(sim.reopened, ["Trello"]);
+        // The page has not loaded yet, so the title doesn't fit.
+        let trello = sim.open(chrome::APP, "Untitled", 0, 0);
+        advance(&mut run, &mut sim, 4, 6);
+        assert_eq!(sim.reopened, ["Trello", "Mail"]);
+        let mail = sim.open(chrome::APP, "Untitled", 0, 0);
+        let p = advance(&mut run, &mut sim, 7, 12);
+        assert!(p.done);
+        assert_eq!((p.placed, p.failed), (2, vec![chrome::APP.to_string()]));
+        assert_eq!([here, trello, mail].map(|w| sim.window(w).workspace), [3, 1, 2]);
+        assert!(sim.launched.is_empty());
+    }
+
+    #[test]
+    fn chrome_gets_time_to_restore_itself() {
+        let mut sim = Sim::new(&["eDP-1"], 4);
+        sim.history = vec!["Trello".into()];
+        let wins = vec![saved(&sim, chrome::APP, "GitHub", 0, 0), saved(&sim, chrome::APP, "Trello", 0, 1)];
+        let mut run = start(&mut sim, wins, Mode::Reopen);
+        advance(&mut run, &mut sim, 1, 1);
+        assert_eq!(sim.launched.len(), 1);
+        sim.open(chrome::APP, "GitHub", 0, 0);
+        advance(&mut run, &mut sim, 2, 15);
+        assert!(sim.reopened.is_empty());
+        advance(&mut run, &mut sim, 16, 30);
+        assert_eq!(sim.reopened, ["Trello"]);
     }
 
     #[test]

@@ -11,6 +11,8 @@ pub trait Desktop {
     /// The `.desktop` entry an app ID belongs to.
     fn desktop_id(&mut self, app_id: &str) -> Option<String>;
     fn launch(&mut self, desktop_id: &str, new_window: bool) -> Result<(), String>;
+    /// Opens the closed Chrome window that had this title. False if there is none.
+    fn reopen_closed(&mut self, desktop_id: &str, title: &str, open: &[&str]) -> bool;
 }
 
 #[cfg(test)]
@@ -27,6 +29,9 @@ pub mod sim {
         /// Remove empty workspaces like COSMIC does. The first one counts as active.
         pub tidy: bool,
         pub can_pin: bool,
+        /// Titles in Chrome's list of closed windows.
+        pub history: Vec<String>,
+        pub reopened: Vec<String>,
         next: u64,
     }
 
@@ -132,6 +137,13 @@ pub mod sim {
             }
             self.launched.push((desktop_id.into(), new_window));
             Ok(())
+        }
+        fn reopen_closed(&mut self, _: &str, title: &str, _: &[&str]) -> bool {
+            let found = self.history.iter().any(|t| t == title);
+            if found {
+                self.reopened.push(title.into());
+            }
+            found
         }
     }
 }

@@ -223,3 +223,11 @@ every menu shows the same list.
 
 Module layout, crates, exact spacing and icons, wording of messages, and translations
 (English only at first).
+
+## Added in 0.1.2: missing Chrome windows
+
+Reopen leaves running apps alone, except Google Chrome. Its missing windows are looked up in
+the session files of each Chrome profile (`Sessions/Session_*` and `Tabs_*`, read only) and
+opened one at a time with `--profile-directory` and `--new-window`. A closed window is used if
+its front title is nearly equal to the saved one, or if a tab still has exactly that title;
+otherwise it is reported as missing. Files in an unknown format are ignored.
